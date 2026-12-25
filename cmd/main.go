@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
-	"obfuscator"
+	"os"
+
+	"github.com/stgleb/obfuscator"
 )
 
 var script = `
@@ -21,8 +23,9 @@ func main() {
 	result, err := obfuscator.Obfuscate([]byte(script))
 
 	if err != nil {
-		fmt.Errorf(err.Error())
-	} else {
-		fmt.Println(result)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
+
+	fmt.Println(result)
 }

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/tdewolff/minify"
-	"github.com/tdewolff/minify/js"
+	"math"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/tdewolff/minify/v2"
+	"github.com/tdewolff/minify/v2/js"
 )
 
 const LowWord = 2
@@ -25,6 +29,10 @@ func dict(buf []byte, wlen int) map[string]int {
 
 	for i := 0; i+wlen < l; i++ {
 		s := string(buf[i : i+wlen])
+		// Skip chunks that would split a multi-byte character.
+		if !utf8.ValidString(s) {
+			continue
+		}
 		if _, ok := dict[s]; ok == false {
 			dict[s] = 0
 		} else {
@@ -61,8 +69,11 @@ func getFirstUnusedByte(used map[byte]bool) (byte, error) {
 // Compresses a buffer into a chunk and chunk keys.
 func Compress(buf []byte) ([]byte, []byte, error) {
 	used := make(map[byte]bool)
+	for _, c := range buf {
+		used[c] = true
+	}
 	keys := []byte{}
-	mv := -1
+	mv := math.MaxInt
 
 	for {
 		t, err := getFirstUnusedByte(used)
@@ -82,7 +93,8 @@ func Compress(buf []byte) ([]byte, []byte, error) {
 					tlen := len(buf) - v*len(k) + v
 					slen := tlen + len(k) + len(keys) + 2
 
-					if slen < mv || mv < 0 {
+					// Map order is random, so ties go to the first chunk alphabetically.
+					if slen < mv || slen == mv && mk != "" && k < mk {
 						if tlen < len(buf) {
 							mk = k
 							mv = slen
@@ -105,25 +117,54 @@ func Compress(buf []byte) ([]byte, []byte, error) {
 	return buf, keys, nil
 }
 
+// Escapes the characters that cannot appear as they are in a single-quoted JavaScript string.
+var jsEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	`'`, `\'`,
+	"\n", `\n`,
+	"\r", `\r`,
+	"\u2028", `\u2028`,
+	"\u2029", `\u2029`,
+)
+
 // Uses buf and key to create the javascript decompressor.
 func Pack(buf []byte, keys []byte) string {
-	return fmt.Sprintf("for(s='%s',i=0;j='%s'[i++];)with(s.split(j))s=join(pop());eval(s)", string(buf), string(keys))
+	return fmt.Sprintf("for(s='%s',i=0;j='%s'[i++];)with(s.split(j))s=join(pop());eval(s)", jsEscaper.Replace(string(buf)), jsEscaper.Replace(string(keys)))
 }
 
 func Minify(data []byte) ([]byte, error) {
 	m := minify.New()
 	m.AddFunc("text/javascript", js.Minify)
 
-	b, err := m.Bytes("text/javascript", data)
+	// The minifier modifies its input, so give it a copy.
+	src := bytes.Clone(data)
+
+	// It also drops the line break after a "#!" line, which would comment out the
+	// whole script. Hide that line from it as a "//" comment and put it back after.
+	var hashbang []byte
+	if bytes.HasPrefix(data, []byte("#!")) {
+		line := data
+		if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+			line = data[:i]
+		}
+		hashbang = append(bytes.Clone(line), '\n')
+		copy(src, "//")
+	}
+
+	b, err := m.Bytes("text/javascript", src)
 	if err != nil {
 		return nil, err
 	}
 
-	return b, nil
+	return append(hashbang, b...), nil
 }
 
 func Obfuscate(data []byte) (string, error) {
 	buf, err := Minify(data)
+	if err != nil {
+		return "", err
+	}
+
 	t, k, err := Compress(buf)
 
 	if err != nil {
