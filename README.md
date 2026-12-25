@@ -1,5 +1,5 @@
 # obfuscator
-Javascript obfuscation library for golang
+JavaScript obfuscation library for golang
 
 It minifies a script, replaces repeated chunks with single bytes, and wraps the
 result in a small unpacker that restores the minified script and runs it with `eval`.
